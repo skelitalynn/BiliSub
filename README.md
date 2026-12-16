@@ -24,3 +24,9 @@ Chrome Manifest V3 扩展。通过 B 站当前账号可访问的字幕轨道下�
 ## License
 
 MIT
+
+## Windows 单视频测试
+
+便携包适用于 Windows x64。完整解压到可写文件夹，双击 Start.cmd，在新开的 Edge 或 Chrome 窗口登录有观看权限的 B 站账号。程序每 5 秒检查一次登录状态，最多等 10 分钟。登录后自动读取 BV1ruyxzMEss 的字幕并将带时间戳的 TXT 保存到 Start.cmd 所在目录。程序结束时会关闭临时浏览器，不会将登录信息写入项目文件。
+
+从源码运行时，在仓库根目录使用 Node.js 22 执行 `npm install --no-save --package-lock=false playwright-core@1.60.0`，然后双击 Start.cmd。便携包另附 Windows x64 版 Node.js 22.24.0 和 playwright-core 1.60.0。
