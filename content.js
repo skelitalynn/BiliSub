@@ -8,6 +8,20 @@
   if (window.__BILISUB_LOADED__) return;
   window.__BILISUB_LOADED__ = true;
 
+  async function fetchVideoApi(path, label) {
+    const response = await fetch('https://api.bilibili.com' + path, { credentials: 'include' });
+    if (!response.ok) {
+      throw new Error(`${label}请求失败（HTTP ${response.status}）。请确认 B 站视频页能正常打开，稍后刷新重试。`);
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new Error(`${label}未返回有效数据，请在 B 站视频页检查是否需要验证后重试。`);
+    }
+  }
+
+  const fetchView = bvid => fetchVideoApi(`/x/web-interface/view?bvid=${bvid}`, '视频信息');
+
   // ═══ WBI Signing ═══
   const MIXIN = [
     46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,37,12,52,56,7,
@@ -18,7 +32,7 @@
   let _keys=null,_keysT=0;
   async function getWbiKeys() {
     if(_keys && Date.now()-_keysT<600000) return _keys;
-    const d=await (await fetch('https://api.bilibili.com/x/web-interface/nav',{credentials:'include'})).json();
+    const d=await fetchVideoApi('/x/web-interface/nav', '登录信息');
     if (!d.data?.wbi_img) throw new Error(d.message || "无法获取播放器参数");
     _keys={img_key:d.data.wbi_img.img_url.split('/').pop().split('.')[0], sub_key:d.data.wbi_img.sub_url.split('/').pop().split('.')[0]};
     _keysT=Date.now(); return _keys;
@@ -95,7 +109,7 @@
 
   // ═══ Core: Extract subtitle for a single BV ═══
   async function extractSubtitle(bvid, cidOverride) {
-    const view = await (await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, { credentials: 'include' })).json();
+    const view = await fetchView(bvid);
     if (view.code !== 0) throw new Error(`View: ${view.message}`);
 
     const title = view.data.title;
@@ -105,7 +119,7 @@
     let aid = view.data.aid;
 
     const wbi = await signWbi({ aid, cid });
-    const player = await (await fetch(`https://api.bilibili.com/x/player/wbi/v2?${new URLSearchParams(wbi)}`, { credentials: 'include' })).json();
+    const player = await fetchVideoApi(`/x/player/wbi/v2?${new URLSearchParams(wbi)}`, '播放器');
     if (player.code !== 0) throw new Error(`WBI: ${player.message}`);
 
     const subs = player.data?.subtitle?.subtitles || [];
@@ -267,10 +281,7 @@
         switch (msg.action) {
           case 'extract': {
             if (msg.allPages) {
-              const view = await (await fetch(
-                `https://api.bilibili.com/x/web-interface/view?bvid=${msg.bvid}`,
-                { credentials: 'include' }
-              )).json();
+              const view = await fetchView(msg.bvid);
               if (view.code !== 0) { sendResponse({ error: view.message }); return; }
               const pages = view.data.pages || [view.data];
               const results = [];
@@ -370,7 +381,7 @@
     button.disabled = true; button.innerHTML = '<span class="bilisub-spin"></span> 提取中...'; panelLog.innerHTML = '';
     try {
       if (allPages) {
-        const v = await (await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, { credentials: 'include' })).json();
+        const v = await fetchView(bvid);
         if (v.code !== 0) { plog(v.message, 'fail'); return; }
         const pages = v.data.pages || [v.data];
         plog(`共 ${pages.length} 个选集`, 'ok');

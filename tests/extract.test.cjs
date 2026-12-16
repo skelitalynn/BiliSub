@@ -5,13 +5,14 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const source = fs.readFileSync(require.resolve('../content.js'), 'utf8');
 
-function extract(player, exclusive = true) {
+function extract(player, exclusive = true, viewResponse) {
   let listener;
   const urls = [];
   const fetch = async (url, options) => {
     urls.push(url);
     let data;
     if (url.includes('/view?')) {
+      if (viewResponse) return viewResponse;
       data = { aid: 117649254189187, cid: 43775101636, title: '测试', owner: { name: 'UP' }, is_upower_exclusive: exclusive };
     } else if (url.endsWith('/nav')) {
       data = { wbi_img: { img_url: 'a'.repeat(32), sub_url: 'a'.repeat(32) } };
@@ -26,7 +27,7 @@ function extract(player, exclusive = true) {
       assert.equal(options.credentials, 'omit');
       return { ok: true, json: async () => ({ body: [{ content: '第一行' }, { content: '第二行' }] }) };
     }
-    return { json: async () => ({ code: 0, data }) };
+    return { ok: true, json: async () => ({ code: 0, data }) };
   };
   vm.runInNewContext(source, {
     window: { addEventListener() {} }, history: {}, location: {}, setInterval() {},
@@ -56,4 +57,12 @@ test('跳过空地址，保留可用中文字幕的完整链接', async () => {
   ] } });
   assert.equal(result.urls.at(-1), 'https://aisubtitle.hdslb.com/zh?key=sample');
   assert.equal(result.txt, '第一行\n第二行');
+});
+
+test('视频接口被拒绝或返回网页时提示具体阶段', async () => {
+  const denied = await extract({}, true, { ok: false, status: 412 });
+  assert.match(denied.error, /视频信息.*HTTP 412/);
+  assert.equal(denied.urls.length, 1);
+  const html = await extract({}, true, { ok: true, json: async () => JSON.parse('<html>') });
+  assert.match(html.error, /视频信息未返回有效数据/);
 });
