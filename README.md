@@ -17,7 +17,9 @@ Chrome Manifest V3 扩展。通过 B 站当前账号可访问的字幕轨道下�
 
 ## 开发验证
 
-运行 `node --test tests/extract.test.cjs` 离线检查播放器签名、登录提示和字幕选择。测试使用模拟响应，不代表真实账号的权限或字幕可用性。
+运行 `node --test` 检查弹窗通信、播放器签名、登录提示和字幕选择。
+
+安装 Python Playwright 和 Chromium 后，运行 `python3 tests/browser.py`。测试在临时浏览器配置中加载本地扩展，检查当前分集、全部分集、跨域字幕文件下载、批量重名和空结果处理。测试使用模拟响应，不代表真实账号的权限或字幕可用性。
 
 ## License
 

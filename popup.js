@@ -1,14 +1,19 @@
 // BiliSub Popup — toggle floating panel, or show hint on non-Bilibili pages
 (async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.url?.includes('bilibili.com')) {
+  if (/^https:\/\/(?:[\w-]+\.)*bilibili\.com\//i.test(tab?.url)) {
     // Bilibili page: toggle the floating panel via content script
     try {
       await chrome.tabs.sendMessage(tab.id, { action: 'togglePanel' });
     } catch (e) {
-      // content script not ready yet — inject it
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['jszip.min.js', 'content.js'] });
-      chrome.tabs.sendMessage(tab.id, { action: 'togglePanel' });
+      // A tab opened before the extension was loaded may have no receiver.
+      try {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['jszip.min.js', 'content.js'] });
+        await chrome.tabs.sendMessage(tab.id, { action: 'togglePanel' });
+      } catch {
+        document.getElementById('typeTag').textContent = '无法打开插件，请刷新 B 站页面后重试。';
+        return;
+      }
     }
     window.close();
   } else {

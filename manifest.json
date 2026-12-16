@@ -6,7 +6,7 @@
   "permissions": [
     "downloads",
     "storage",
-    "tabs",
+    "activeTab",
     "sidePanel",
     "scripting"
   ],

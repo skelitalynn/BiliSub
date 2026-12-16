@@ -108,15 +108,28 @@
   }
 
   // ═══ Core: Extract subtitle for a single BV ═══
-  async function extractSubtitle(bvid, cidOverride) {
-    const view = await fetchView(bvid);
-    if (view.code !== 0) throw new Error(`View: ${view.message}`);
+  async function downloadSubtitle(url) {
+    let response;
+    try {
+      response = await fetch(url.href, { credentials: 'omit' });
+    } catch {
+      const result = await chrome.runtime.sendMessage({ action: 'fetchSubtitle', url: url.href });
+      if (result?.error) throw new Error(`字幕文件请求失败，${result.error}`);
+      return result;
+    }
+    if (!response.ok) throw new Error(`字幕下载失败（HTTP ${response.status}），请刷新后重试`);
+    return response.json().catch(() => null);
+  }
 
-    const title = view.data.title;
-    const ownerName = view.data.owner.name;
-    const pubdate = view.data.pubdate;
-    let cid = cidOverride || view.data.cid;
-    let aid = view.data.aid;
+  async function extractSubtitle(bvid, cidOverride, viewData) {
+    if (!viewData) {
+      const view = await fetchView(bvid);
+      if (view.code !== 0) throw new Error(`View: ${view.message}`);
+      viewData = view.data;
+    }
+    const { title, owner, pubdate, aid } = viewData;
+    const ownerName = owner?.name;
+    const cid = cidOverride || viewData.cid;
 
     const wbi = await signWbi({ aid, cid });
     const player = await fetchVideoApi(`/x/player/wbi/v2?${new URLSearchParams(wbi)}`, '播放器');
@@ -126,7 +139,7 @@
     const subs = subtitle?.subtitles || [];
     const available = subs.filter(s => s.subtitle_url);
     if (!available.length) {
-      const exclusive = is_upower_exclusive || view.data.rights?.is_upower_exclusive || view.data.is_upower_exclusive;
+      const exclusive = is_upower_exclusive || viewData.rights?.is_upower_exclusive || viewData.is_upower_exclusive;
       if (Number(login_mid) === 0 || (need_login_subtitle && !(login_mid > 0))) {
         throw new Error(exclusive
           ? '请在本浏览器登录有充电观看权限的 B 站账号，刷新视频页后重试。'
@@ -146,9 +159,7 @@
     if (url.protocol !== 'https:' || !/\.(hdslb|bilibili)\.com$/.test(url.hostname)) {
       throw new Error('无法识别字幕地址');
     }
-    const response = await fetch(url.href, { credentials: 'omit' });
-    if (!response.ok) throw new Error(`字幕下载失败（HTTP ${response.status}），请刷新后重试`);
-    const sub = await response.json().catch(() => null);
+    const sub = await downloadSubtitle(url);
     if (!Array.isArray(sub?.body) || !sub.body.length) throw new Error('字幕文件为空或格式异常');
 
     const body = sub.body || [];
@@ -281,6 +292,12 @@
   }
 
   // ═══ Message handler ═══
+  function addToArchive(zip, result) {
+    let name = result.filename + '.txt';
+    for (let n = 2; zip.file(name); n++) name = `${result.filename} (${n}).txt`;
+    zip.file(name, result.txt);
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       try {
@@ -293,7 +310,7 @@
               const results = [];
               for (const p of pages) {
                 try {
-                  const r = await extractSubtitle(msg.bvid, p.cid);
+                  const r = await extractSubtitle(msg.bvid, p.cid, view.data);
                   results.push({ page: p.page, part: p.part, ...r });
                 } catch (e) {
                   results.push({ page: p.page, part: p.part, error: e.message });
@@ -315,7 +332,7 @@
             for (let i = 0; i < bvids.length; i++) {
               try {
                 const r = await extractSubtitle(bvids[i]);
-                if (r.txt) zip.file(`${r.filename}.txt`, r.txt);
+                addToArchive(zip, r);
                 ok++;
               } catch (e) {
                 fail++;
@@ -323,6 +340,10 @@
               }
             }
 
+            if (!ok) {
+              sendResponse({ ok, fail, total: bvids.length, errors });
+              return;
+            }
             const blob = await zip.generateAsync({ type: 'blob' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -364,7 +385,7 @@
     const url = location.href;
     if (/\/video\/(BV[a-zA-Z0-9]+)/.test(url)) {
       const bv = RegExp.$1, p = url.match(/[?&]p=(\d+)/);
-      return { type: 'video', label: p ? '选集 · P' + p[1] : '视频页', bvid: bv, allPages: !!p };
+      return { type: 'video', label: p ? '选集 · P' + p[1] : '视频页', bvid: bv, page: Number(p?.[1] || 1) };
     }
     if (/\/lists?\/(\d+)/.test(url)) return { type: 'collection', label: '合集页', listId: RegExp.$1 };
     if (/[?&]fid=(\d+)/.test(url) && url.includes('favlist')) return { type: 'fav', label: '收藏夹', fid: RegExp.$1 };
@@ -382,66 +403,74 @@
     panelLog.scrollTop = panelLog.scrollHeight;
   }
 
-  async function panelDownloadSingle(bvid, allPages) {
-    const button = panelBtn;
-    button.disabled = true; button.innerHTML = '<span class="bilisub-spin"></span> 提取中...'; panelLog.innerHTML = '';
+  async function panelDownloadSingle(info, allPages, button) {
+    const buttons = panelEl.querySelectorAll('.bilisub-panel-btn');
+    const label = button.textContent;
+    const log = (...args) => { if (button.isConnected) plog(...args); };
+    buttons.forEach(b => b.disabled = true);
+    button.textContent = '提取中...';
+    panelLog.innerHTML = '';
     try {
-      if (allPages) {
-        const v = await fetchView(bvid);
-        if (v.code !== 0) { plog(v.message, 'fail'); return; }
-        const pages = v.data.pages || [v.data];
-        plog(`共 ${pages.length} 个选集`, 'ok');
-        for (const p of pages) {
-          try {
-            const r = await extractSubtitle(bvid, p.cid);
-            const suffix = pages.length > 1 ? `_P${p.page}` : '';
-            const a = document.createElement('a'); a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(r.txt); a.download = r.filename + suffix + '.txt'; a.click();
-            plog(`✓ P${p.page} · ${r.track} · ${r.count}条`, 'ok');
-          } catch (e) { plog(`✗ P${p.page} ${e.message}`, 'fail'); }
-        }
-      } else {
-        const r = await extractSubtitle(bvid);
-        const a = document.createElement('a'); a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(r.txt); a.download = r.filename + '.txt'; a.click();
-        plog(`✓ ${r.title.substring(0,30)} · ${r.track} · ${r.count}条`, 'ok');
+      const view = await fetchView(info.bvid);
+      if (view.code !== 0) throw new Error(view.message);
+      const pages = view.data.pages?.length ? view.data.pages : [view.data];
+      const selected = allPages ? pages : [pages[info.page - 1]];
+      if (!selected[0]?.cid) throw new Error('未找到当前选集，请刷新视频页后重试。');
+      for (const part of selected) {
+        const suffix = pages.length > 1 ? `_P${part.page}` : '';
+        try {
+          const r = await extractSubtitle(info.bvid, part.cid, view.data);
+          const a = document.createElement('a');
+          a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(r.txt);
+          a.download = r.filename + suffix + '.txt';
+          a.click();
+          log(`✓ ${suffix.slice(1) || r.title.substring(0,30)} · ${r.track} · ${r.count}条`, 'ok');
+        } catch (e) { log(`${suffix.slice(1)} ${e.message}`.trim(), 'fail'); }
       }
-    } catch (e) { plog(e.message, 'fail'); }
-    finally { button.disabled = false; button.textContent = '⬇ 下载当前视频字幕'; }
+    } catch (e) { log(e.message, 'fail'); }
+    finally {
+      buttons.forEach(b => b.disabled = false);
+      button.textContent = label;
+    }
   }
 
   async function panelDownloadBatch(videos) {
-    panelBtn.disabled = true; panelLog.innerHTML = '';
+    const button = panelBtn;
+    const log = (...args) => { if (button.isConnected) plog(...args); };
+    button.disabled = true; panelLog.innerHTML = '';
     try {
       const total = videos.length;
-      plog(`共 ${total} 个视频，打包 ZIP...`, 'ok');
-      panelBtn.innerHTML = `<span class="bilisub-spin"></span> ${total}个...`;
+      log(`共 ${total} 个视频，打包 ZIP...`, 'ok');
+      button.innerHTML = `<span class="bilisub-spin"></span> ${total}个...`;
 
       const zip = new JSZip();
       let ok = 0;
       for (const v of videos) {
         try {
           const r = await extractSubtitle(v.bvid);
-          if (r.txt) zip.file(r.filename + '.txt', r.txt);
+          addToArchive(zip, r);
           ok++;
-        } catch (e) { plog(`✗ ${v.bvid} ${e.message}`, 'fail'); }
+        } catch (e) { log(`✗ ${v.bvid} ${e.message}`, 'fail'); }
       }
+      if (!ok) throw new Error('没有可下载的字幕，未生成 ZIP。');
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = `BiliSub_${total}videos.zip`; a.click();
       URL.revokeObjectURL(url);
-      plog(`✓ ZIP · ${ok}/${total}`, 'ok');
-    } catch (e) { plog(e.message, 'fail'); }
-    panelBtn.disabled = false;
-    updateDownloadBtnState();
+      log(`✓ ZIP · ${ok}/${total}`, 'ok');
+    } catch (e) { log(e.message, 'fail'); }
+    if (panelBtn === button) updateDownloadBtnState();
   }
 
   function updateDownloadBtnState() {
     if (!panelBtn) return;
     const count = panelVideoList.length;
-    panelBtn.innerHTML = `⬇ 批量下载字幕 (${count}个 ZIP)`;
+    panelBtn.innerHTML = `⬇ 批量下载字幕 (${count} 个视频，1 个 ZIP)`;
     panelBtn.disabled = count === 0;
   }
 
   function removeFromQueue(index) {
+    if (panelBtn?.disabled) return;
     panelVideoList.splice(index, 1);
     renderVideoList();
     updateDownloadBtnState();
@@ -462,15 +491,19 @@
       const item = document.createElement('div');
       item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-bottom:1px solid #eee;font-size:12px';
       item.innerHTML = `
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#333" title="${v.title.replace(/"/g,'&quot;')}">${v.title}</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#333"></span>
         <button class="bilisub-remove-btn" style="background:none;border:none;color:#e53935;cursor:pointer;font-size:14px;padding:2px 6px;flex-shrink:0" title="移出队列">✕</button>
       `;
+      const title = item.querySelector('span');
+      title.textContent = title.title = v.title || v.bvid;
       item.querySelector('.bilisub-remove-btn').onclick = () => removeFromQueue(i);
       listEl.appendChild(item);
     }
   }
 
+  let panelRevision = 0;
   async function fetchAndShowVideoList(info) {
+    const revision = panelRevision;
     const btns = panelEl.querySelector('.bilisub-panel-btns');
     const listContainer = panelEl.querySelector('.bilisub-panel-list-wrap');
     btns.innerHTML = '<div class="bilisub-spin" style="margin:10px auto"></div>';
@@ -487,9 +520,11 @@
         try {
           videos = await listSpace(info.mid, 50);
         } catch (apiErr) {
+          if (revision !== panelRevision) return;
           if (String(apiErr.message).includes('403') || String(apiErr.message).includes('412')) {
             plog(`API 不可用 (${apiErr.message})，尝试从页面提取...`, '');
             videos = await listSpaceFromDom();
+            if (revision !== panelRevision) return;
             if (videos?.length) {
               plog(`⚠️ 从当前页面提取到 ${videos.length} 个视频（仅本页可见部分）`, '');
               plog('💡 如果视频不全，可在个人主页而非投稿管理页使用', '');
@@ -501,6 +536,7 @@
       }
       else { plog('不支持', 'fail'); return; }
 
+      if (revision !== panelRevision) return;
       if (!videos?.length) { plog('未找到视频', 'fail'); btns.innerHTML = ''; return; }
 
       panelVideoList = videos;
@@ -511,19 +547,23 @@
       btns.innerHTML = '';
       const b = document.createElement('button');
       b.className = 'bilisub-panel-btn bilisub-panel-batch';
-      b.onclick = () => panelDownloadBatch(panelVideoList);
+      b.onclick = () => panelDownloadBatch([...panelVideoList]);
       btns.appendChild(b);
       panelBtn = b;
       updateDownloadBtnState();
 
       renderVideoList();
     } catch (e) {
+      if (revision !== panelRevision) return;
       plog(e.message, 'fail');
       btns.innerHTML = '';
     }
   }
 
   function buildPanelButtons(info) {
+    panelRevision++;
+    panelBtn = null;
+    panelLog.textContent = '';
     const btns = panelEl.querySelector('.bilisub-panel-btns');
     const listWrap = panelEl.querySelector('.bilisub-panel-list-wrap');
     btns.innerHTML = '';
@@ -534,8 +574,8 @@
       const b = document.createElement('button'); b.className = 'bilisub-panel-btn ' + cls; b.textContent = text; b.onclick = fn; btns.appendChild(b); return b;
     };
     if (info.type === 'video') {
-      panelBtn = mkBtn('⬇ 下载当前视频字幕', 'bilisub-panel-primary', () => panelDownloadSingle(info.bvid, false));
-      mkBtn('⬇ 下载全部选集字幕', 'bilisub-panel-batch', () => panelDownloadSingle(info.bvid, true));
+      panelBtn = mkBtn('⬇ 下载当前视频字幕', 'bilisub-panel-primary', e => panelDownloadSingle(info, false, e.currentTarget));
+      mkBtn('⬇ 下载全部选集字幕', 'bilisub-panel-batch', e => panelDownloadSingle(info, true, e.currentTarget));
     } else if (['collection', 'fav', 'space'].includes(info.type)) {
       fetchAndShowVideoList(info);
     } else {
@@ -599,7 +639,7 @@
     panelVisible = true;
   }
 
-  function hidePanel() { if (panelEl) { panelEl.remove(); panelEl = null; panelLog = null; panelBtn = null; panelVideoList = []; panelVisible = false; } }
+  function hidePanel() { if (panelEl) { panelRevision++; panelEl.remove(); panelEl = null; panelLog = null; panelBtn = null; panelVideoList = []; panelVisible = false; } }
   function togglePanel() { panelVisible ? hidePanel() : createPanel(); }
 
   // ═══ SPA navigation watcher — auto-refresh panel when URL changes ═══
