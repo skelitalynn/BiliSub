@@ -122,20 +122,25 @@
     const player = await fetchVideoApi(`/x/player/wbi/v2?${new URLSearchParams(wbi)}`, '播放器');
     if (player.code !== 0) throw new Error(`WBI: ${player.message}`);
 
-    const subs = player.data?.subtitle?.subtitles || [];
+    const { login_mid, need_login_subtitle, is_upower_exclusive, is_upower_play, subtitle } = player.data || {};
+    const subs = subtitle?.subtitles || [];
     const available = subs.filter(s => s.subtitle_url);
     if (!available.length) {
-      const exclusive = view.data.rights?.is_upower_exclusive || view.data.is_upower_exclusive;
-      if (player.data?.need_login_subtitle || player.data?.login_mid === 0) {
+      const exclusive = is_upower_exclusive || view.data.rights?.is_upower_exclusive || view.data.is_upower_exclusive;
+      if (Number(login_mid) === 0 || (need_login_subtitle && !(login_mid > 0))) {
         throw new Error(exclusive
           ? '请在本浏览器登录有充电观看权限的 B 站账号，刷新视频页后重试。'
           : '请在本浏览器登录 B 站，刷新视频页后重试。');
       }
-      if (exclusive) throw new Error('充电视频未返回可下载字幕。请确认能播放完整版，并检查播放器是否有 CC 字幕。');
-      throw new Error(subs.length ? '字幕轨道缺少下载地址' : '播放器未返回字幕轨道');
+      if (exclusive && is_upower_play === false) {
+        throw new Error('播放器未确认充电观看权限。请检查当前账号能否播放完整版，刷新视频页后重试。');
+      }
+      if (subs.length) throw new Error(`播放器返回了 ${subs.length} 条字幕轨道，但都缺少下载地址。`);
+      if (exclusive) throw new Error('充电视频未返回字幕轨道。请确认能播放完整版，并检查播放器的 CC 菜单。');
+      throw new Error('播放器未返回字幕轨道');
     }
 
-    const { subtitle_url, lan } = available.find(s => s.lan === 'ai-zh')
+    const { subtitle_url, lan, lan_doc } = available.find(s => s.lan === 'ai-zh')
       || available.find(s => /^zh/i.test(s.lan)) || available[0];
     const url = new URL(subtitle_url, 'https://www.bilibili.com/');
     if (url.protocol !== 'https:' || !/\.(hdslb|bilibili)\.com$/.test(url.hostname)) {
@@ -152,6 +157,7 @@
     return {
       json: JSON.stringify(sub, null, 2),
       txt,
+      track: lan === 'ai-zh' ? 'AI 中文字幕' : lan_doc || lan || '字幕',
       count: body.length,
       title,
       filename: buildFilename({ ownerName, title, pubdate, lan })
@@ -390,13 +396,13 @@
             const r = await extractSubtitle(bvid, p.cid);
             const suffix = pages.length > 1 ? `_P${p.page}` : '';
             const a = document.createElement('a'); a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(r.txt); a.download = r.filename + suffix + '.txt'; a.click();
-            plog(`✓ P${p.page} · ${r.count}条`, 'ok');
+            plog(`✓ P${p.page} · ${r.track} · ${r.count}条`, 'ok');
           } catch (e) { plog(`✗ P${p.page} ${e.message}`, 'fail'); }
         }
       } else {
         const r = await extractSubtitle(bvid);
         const a = document.createElement('a'); a.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(r.txt); a.download = r.filename + '.txt'; a.click();
-        plog(`✓ ${r.title.substring(0,30)} · ${r.count}条`, 'ok');
+        plog(`✓ ${r.title.substring(0,30)} · ${r.track} · ${r.count}条`, 'ok');
       }
     } catch (e) { plog(e.message, 'fail'); }
     finally { button.disabled = false; button.textContent = '⬇ 下载当前视频字幕'; }

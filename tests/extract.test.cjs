@@ -66,3 +66,33 @@ test('视频接口被拒绝或返回网页时提示具体阶段', async () => {
   const html = await extract({}, true, { ok: true, json: async () => JSON.parse('<html>') });
   assert.match(html.error, /视频信息未返回有效数据/);
 });
+
+test('充电视频优先下载播放器返回的 AI 中文字幕，不向字幕服务器发送登录信息', async () => {
+  const result = await extract({
+    login_mid: 123, is_upower_exclusive: true, is_upower_play: true,
+    subtitle: { subtitles: [
+      { lan: 'zh-CN', subtitle_url: '//subtitle.bilibili.com/zh' },
+      { lan: 'ai-zh', subtitle_url: '//aisubtitle.hdslb.com/ai?key=sample' }
+    ] }
+  });
+  assert.equal(result.urls.at(-1), 'https://aisubtitle.hdslb.com/ai?key=sample');
+  assert.equal(result.track, 'AI 中文字幕');
+  assert.equal(result.txt, '第一行\n第二行');
+  assert.equal(result.count, 2);
+  assert.equal(result.urls.length, 4);
+});
+
+test('已登录时区分充电权限未确认和字幕缺失', async () => {
+  const player = { login_mid: 123, need_login_subtitle: true, is_upower_exclusive: true, is_upower_play: false };
+  assert.match((await extract(player, false)).error, /未确认充电观看权限/);
+  player.is_upower_play = true;
+  assert.match((await extract(player)).error, /未返回字幕轨道/);
+  player.subtitle = { subtitles: [{ lan: 'ai-zh', subtitle_url: '' }] };
+  assert.match((await extract(player)).error, /缺少下载地址/);
+});
+
+test('只有普通话识别标记时不推断已存在字幕', async () => {
+  const result = await extract({ login_mid: 0, need_login_subtitle: true, asr_language: 'cmn', is_upower_play: false });
+  assert.match(result.error, /登录有充电观看权限/);
+  assert.equal(result.urls.length, 3);
+});
