@@ -1,50 +1,23 @@
 # BiliSub
 
-一键下载 Bilibili 视频 AI 字幕（JSON + TXT），支持合集批量下载。
+Chrome Manifest V3 扩展。通过 B 站当前账号可访问的字幕轨道下载 TXT，优先选择 AI 中文字幕，其次选择其他中文字幕。支持单个视频、全部选集、合集、收藏夹和个人主页。
 
-## 安装
+## 安装与使用
 
-1. 下载本仓库 ZIP 或 `git clone`
-2. 打开 Chrome → `chrome://extensions/`
-3. 开启右上角「开发者模式」
-4. 点击「加载已解压的扩展程序」→ 选择本目录
-5. 打开任意 Bilibili 视频页即可使用
+1. 解压插件包，在 Chrome 打开 `chrome://extensions/`，开启开发者模式。
+2. 点击「加载已解压的扩展程序」，选择含有 manifest.json 的目录。已安装的用户更新文件后点击扩展卡片上的重新加载按钮。
+3. 在同一浏览器登录 B 站，打开或刷新[测试视频 BV1ruyxzMEss](https://www.bilibili.com/video/BV1ruyxzMEss/)。
+4. 点击浏览器工具栏的 BiliSub 图标，在浮动面板点击「下载当前视频字幕」。多 P 视频如需全部分集，请点击「下载全部选集字幕」。
 
-## 使用
+## 充电视频
 
-### 单个视频
-打开视频页 → 播放器右下角出现 **⬇ AI字幕** 按钮 → 点击自动下载 JSON + TXT
+请先确认当前账号可以播放完整版。插件通过浏览器发送登录状态，无需手动提供密码或 Cookie。
 
-### 合集批量下载
-打开合集页 → 标题旁出现 **⬇ 批量下载字幕** 按钮 → 点击逐个下载全部视频字幕
+如果面板提示登录，请登录后刷新视频页重试。如果已能观看完整版但播放器没有返回字幕，请检查播放器的 CC 菜单。插件只下载已有字幕，不做语音转写，也无法从画面中识别压制字幕。
 
-## 原理
+## 开发验证
 
-相同于 [BiliSub Python 版](https://github.com/skelitalynn/BiliSub) 的核心逻辑：
-
-```
-BV → view API (aid+cid)
-     → WBI 签名 → player/wbi/v2 (subtitle_url + auth_key)
-     → 下载字幕 JSON
-     → 输出 JSON + TXT
-```
-
-关键：使用 `player/wbi/v2` + WBI 签名获取带 `auth_key` 的完整字幕 URL，
-而非 `player/v2`（返回的字幕 URL 缺少 `auth_key` 会导致 CDN 返回错误内容）。
-
-## 文件结构
-
-```
-BiliSub/
-├── manifest.json      # Chrome Extension Manifest V3
-├── content.js          # 核心：注入按钮 + WBI 签名 + 字幕提取
-├── content.css         # 动画样式
-├── background.js       # Service Worker（下载触发）
-├── popup.html          # 弹窗 UI
-├── popup.js            # 弹窗逻辑
-├── icons/              # 图标 (16/48/128)
-└── README.md
-```
+运行 `node --test tests/extract.test.cjs` 离线检查播放器签名、登录提示和字幕选择。测试使用模拟响应，不代表真实账号的权限或字幕可用性。
 
 ## License
 

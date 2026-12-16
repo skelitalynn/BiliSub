@@ -13,20 +13,21 @@
     46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,37,12,52,56,7,
     0,16,38,11,44,13,54,41,55,25,61,30,39,36,34,17,24,57,22,20,6,48,26,1,21,40,60,51,59,4,62
   ];
-  function getMixinKey(o) { let r=''; for(const i of MIXIN) if(i<o.length) r+=o[i]; return r.substring(0,16); }
+  function getMixinKey(o) { let r=''; for(const i of MIXIN) if(i<o.length) r+=o[i]; return r.substring(0,32); }
 
   let _keys=null,_keysT=0;
   async function getWbiKeys() {
     if(_keys && Date.now()-_keysT<600000) return _keys;
     const d=await (await fetch('https://api.bilibili.com/x/web-interface/nav',{credentials:'include'})).json();
+    if (!d.data?.wbi_img) throw new Error(d.message || "无法获取播放器参数");
     _keys={img_key:d.data.wbi_img.img_url.split('/').pop().split('.')[0], sub_key:d.data.wbi_img.sub_url.split('/').pop().split('.')[0]};
     _keysT=Date.now(); return _keys;
   }
 
   // MD5 (same as Python hashlib.md5)
   function md5(s){function r(n,c){return(n<<c)|(n>>>32-c)}function q(n,c){var b=(n&0xFFFF)+(c&0xFFFF),d=(n>>16)+(c>>16)+(b>>16);return(d<<16)|(b&0xFFFF)}
-  var B=s.length,C=[B];for(var i=0;i<B;i+=1)C[i>>2]|=(s.charCodeAt(i)&0xFF)<<((i%4)<<3);
-  C[B>>2]|=0x80<<((B%4)<<3);C.push(B>>>29);C.push((B<<3)&0xFFFFFFFF);
+  var B=s.length,C=new Array((Math.floor((B+8)/64)+1)*16).fill(0);for(var i=0;i<B;i+=1)C[i>>2]|=(s.charCodeAt(i)&0xFF)<<((i%4)<<3);
+  C[B>>2]|=0x80<<((B%4)<<3);C[C.length-2]=B<<3;C[C.length-1]=B>>>29;
   var a=0x67452301,b=0xefcdab89,c=0x98badcfe,d=0x10325476;
   function F(x,y,z){return(x&y)|(~x&z)}function G(x,y,z){return(x&z)|(y&~z)}function H(x,y,z){return x^y^z}function I(x,y,z){return y^(x|~z)}
   function FF(a,b,c,d,x,s,ac){a=q(a,q(q(F(b,c,d),x),ac));return q(r(a,s),b)}
@@ -108,19 +109,32 @@
     if (player.code !== 0) throw new Error(`WBI: ${player.message}`);
 
     const subs = player.data?.subtitle?.subtitles || [];
-    if (!subs.length) throw new Error('无字幕');
+    const available = subs.filter(s => s.subtitle_url);
+    if (!available.length) {
+      const exclusive = view.data.rights?.is_upower_exclusive || view.data.is_upower_exclusive;
+      if (player.data?.need_login_subtitle || player.data?.login_mid === 0) {
+        throw new Error(exclusive
+          ? '请在本浏览器登录有充电观看权限的 B 站账号，刷新视频页后重试。'
+          : '请在本浏览器登录 B 站，刷新视频页后重试。');
+      }
+      if (exclusive) throw new Error('充电视频未返回可下载字幕。请确认能播放完整版，并检查播放器是否有 CC 字幕。');
+      throw new Error(subs.length ? '字幕轨道缺少下载地址' : '播放器未返回字幕轨道');
+    }
 
-    let url = null, lan = null;
-    for (const s of subs) if (s.lan === 'ai-zh') { url = s.subtitle_url; lan = s.lan; break; }
-    if (!url) { url = subs[0].subtitle_url; lan = subs[0].lan; }
-    if (!url) throw new Error('无字幕URL');
-    if (url.startsWith('//')) url = 'https:' + url;
-
-    const sub = await (await fetch(url)).json();
-    if (!sub.body?.length) throw new Error('空字幕');
+    const { subtitle_url, lan } = available.find(s => s.lan === 'ai-zh')
+      || available.find(s => /^zh/i.test(s.lan)) || available[0];
+    const url = new URL(subtitle_url, 'https://www.bilibili.com/');
+    if (url.protocol !== 'https:' || !/\.(hdslb|bilibili)\.com$/.test(url.hostname)) {
+      throw new Error('无法识别字幕地址');
+    }
+    const response = await fetch(url.href, { credentials: 'omit' });
+    if (!response.ok) throw new Error(`字幕下载失败（HTTP ${response.status}），请刷新后重试`);
+    const sub = await response.json().catch(() => null);
+    if (!Array.isArray(sub?.body) || !sub.body.length) throw new Error('字幕文件为空或格式异常');
 
     const body = sub.body || [];
     const txt = body.map(i=>(i.content||'').trim()).filter(Boolean).join('\n');
+    if (!txt) throw new Error('字幕文件没有文字');
     return {
       json: JSON.stringify(sub, null, 2),
       txt,
@@ -352,7 +366,8 @@
   }
 
   async function panelDownloadSingle(bvid, allPages) {
-    panelBtn.disabled = true; panelBtn.innerHTML = '<span class="bilisub-spin"></span> 提取中...'; panelLog.innerHTML = '';
+    const button = panelBtn;
+    button.disabled = true; button.innerHTML = '<span class="bilisub-spin"></span> 提取中...'; panelLog.innerHTML = '';
     try {
       if (allPages) {
         const v = await (await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, { credentials: 'include' })).json();
@@ -373,7 +388,7 @@
         plog(`✓ ${r.title.substring(0,30)} · ${r.count}条`, 'ok');
       }
     } catch (e) { plog(e.message, 'fail'); }
-    panelBtn.disabled = false; panelBtn.innerHTML = '⬇ 下载 AI 字幕';
+    finally { button.disabled = false; button.textContent = '⬇ 下载当前视频字幕'; }
   }
 
   async function panelDownloadBatch(videos) {
